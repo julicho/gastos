@@ -178,7 +178,7 @@ const numStr = n => String(n).replace('.', ',');
 
 /* ---------- datos ---------- */
 const KEY = 'gastos.v2';
-const APP_VERSION = 'v28 · 10 nov 2026';
+const APP_VERSION = 'v29 · 27 nov 2026';
 // row = nombre de la fila del Sheet donde se acumula (Venta USD). Las categorías nuevas van a "Varios".
 const DEFAULT_CATS = [
   { id: 'cenas', name: 'Cenas', emoji: '🍽️', color: '#f08c00', row: 'Varios' },
@@ -353,6 +353,19 @@ function closingMonth() {
 }
 
 const porPagar = () => live().filter(e => e.type === 'mov' && e.kind === 'gasto' && e.estado === 'pend');
+// Con el próximo cierre de cada tarjeta (sale del último resumen importado): avisa si ya cerró o cierra en 3 días.
+function cierresLinea() {
+  const hoy = today(), dif = (a, b) => Math.round((new Date(a) - new Date(b)) / 864e5);
+  const ya = [], pronto = [];
+  ['Tarjeta VISA', 'Tarjeta MC', 'Tarjeta AMEX'].forEach(card => {
+    const ult = S.statements.filter(x => !x.deleted && x.card === card).sort((a, b) => b.cierre.localeCompare(a.cierre))[0];
+    if (!ult || !ult.proxCierre) return;
+    const n = card.replace(/^Tarjeta /, ''), d = dif(ult.proxCierre, hoy);
+    if (d <= 0) ya.push(`${n} ${dm(ult.proxCierre)}`); else if (d <= 3) pronto.push(`${n} ${dm(ult.proxCierre)}`);
+  });
+  if (!ya.length && !pronto.length) return '';
+  return `<button class="porpagar" data-a="stmt">💳 ${[ya.length ? `<b>Cerró:</b> ${ya.join(' · ')}` : '', pronto.length ? `<b>Cierra:</b> ${pronto.join(' · ')}` : ''].filter(Boolean).join(' · ')} ›</button>`;
+}
 function porPagarLinea() {
   const L = porPagar(); if (!L.length) return '';
   const a = L.filter(e => e.currency === 'ARS').reduce((x, e) => x + e.amount, 0), u = L.filter(e => e.currency === 'USD').reduce((x, e) => x + e.amount, 0);
@@ -404,7 +417,7 @@ function listView() {
         ${hasRu ? `<button class="pill" data-a="runway">${ui.showRunway ? '🙈 Ocultar' : '👁 Ver ahorros'}</button>` : ''}</div></div>`;
     }
   }
-  html += porPagarLinea();
+  html += cierresLinea() + porPagarLinea();
   html += `<div class="card hero"><div class="tot">
     <div><div class="label">Gastos</div><div class="big" style="${money(t.gasto).length > 12 ? 'font-size:15px' : ''}">${money(t.gasto)}</div></div>
     <div><div class="label">Ingresos</div><div class="big pos" style="${money(t.ingreso).length > 12 ? 'font-size:15px' : ''}">${money(t.ingreso)}</div></div>
@@ -450,7 +463,7 @@ function stmtView() {
     <div class="sub" style="margin-top:0">${L.length} consumos${totalP ? ' ·' + delta(total, totalP) + ' vs mes anterior' : ''}${U.length ? ' · ' + money(U.reduce((a, l) => a + l.v, 0), 'USD') + ' en dólares' : ''}</div></div>`;
   if (faltan.length) html += `<div class="banner"><span>Falta cargar: ${faltan.map(esc).join(', ')}</span></div>`;
   html += `<div class="card"><h3>Resúmenes cargados</h3>` + sts.map(x => `<button class="row" data-a="stmtopen" data-id="${esc(x.id)}" style="--c:#1c7ed6;margin-bottom:6px"><div class="dot">💳</div>
-    <div class="mid"><div class="t">${esc(x.card)}</div><div class="s">cierre ${dm(x.cierre)} · vence ${dm(x.vence)}${x.cargado ? ' · cargado ' + dm(x.cargado) : ''}${x.synced ? '' : ' · ⏳'}</div></div><div class="amt">${money(x.totalArs)}</div></button>`).join('') + `</div>`;
+    <div class="mid"><div class="t">${esc(x.card)}</div><div class="s">cierre ${dm(x.cierre)} · vence ${dm(x.vence)}${x.proxCierre ? ' · próx. cierre ' + dm(x.proxCierre) : ''}${x.synced ? '' : ' · ⏳'}</div></div><div class="amt">${money(x.totalArs)}</div></button>`).join('') + `</div>`;
   const by = {}, byP = {};
   L.forEach(l => { by[l.c] = (by[l.c] || 0) + l.v; }); P.forEach(l => { byP[l.c] = (byP[l.c] || 0) + l.v; });
   html += `<div class="card"><h3>Por categoría</h3>` + Object.keys(by).sort((a, b) => by[b] - by[a]).map(c => {
@@ -821,7 +834,7 @@ async function pullAll() {
         const mineS = S.statements.find(x => x.id === r.id);
         if (mineS && !mineS.synced) return;
         if (!mineS) added++;
-        const rec = { ...r, synced: true, known: true };
+        const rec = { ...r, proxCierre: r.proxCierre || (mineS && mineS.proxCierre) || null, proxVence: r.proxVence || (mineS && mineS.proxVence) || null, synced: true, known: true };
         const i = S.statements.findIndex(x => x.id === r.id);
         if (i >= 0) S.statements[i] = rec; else S.statements.push(rec);
         return;
@@ -983,7 +996,9 @@ function parseAmexTexto(texto, titular) {
     return { d: p.d, v: Math.round(p.v * 100) / 100, m: p.m, c, n, q: p.q };
   });
   const iso = x => `20${x[3]}-${x[2]}-${x[1]}`;
-  return { id: 'amex-' + iso(cierre), card: 'Tarjeta AMEX', cierre: iso(cierre), vence: iso(vence), titular,
+  const fechas1 = [...p1.matchAll(/\b(\d{2})\/(\d{2})\/(\d{2})\b/g)].map(iso).sort();
+  const prox = proximas(iso(cierre), fechas1);
+  return { ...prox, id: 'amex-' + iso(cierre), card: 'Tarjeta AMEX', cierre: iso(cierre), vence: iso(vence), titular,
     totalArs: totales[titular + '|ARS'], totalUsd: totales[titular + '|USD'] || 0, lines, nuevos };
 }
 
@@ -993,6 +1008,13 @@ const nombreCoincide = (titular, nombre) => { const n = norm(nombre).split(' ');
 const isoDMY = (d, m, y) => `20${y}-${String(m).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
 
 // Arma el paquete a partir de los bloques por titular (los consumos de cada uno + su total), igual para todas las tarjetas.
+// Próximo cierre: una fecha entre 20 y 40 días después del cierre actual; próximo vencimiento: 2 a 25 días después de ese cierre.
+function proximas(cierre, fechas) {
+  const dif = (a, b) => (new Date(a) - new Date(b)) / 864e5;
+  const proxCierre = fechas.find(f => dif(f, cierre) >= 20 && dif(f, cierre) <= 40) || null;
+  const proxVence = proxCierre ? fechas.find(f => dif(f, proxCierre) >= 2 && dif(f, proxCierre) <= 25) || null : null;
+  return { proxCierre, proxVence };
+}
 function armarPaquete(card, idpre, cierre, vence, bloques, titular) {
   const dias = (new Date(vence) - new Date(cierre)) / 864e5;
   if (!(dias >= 2 && dias <= 25)) throw new Error('Las fechas de cierre y vencimiento no tienen sentido; no lo cargo para no equivocarme.');
@@ -1036,7 +1058,10 @@ function parseVisaTexto(texto, titular) {
     if (t) { bloques.push({ nombre: t[1], items: pend, totalArs: numAR(t[2]), totalUsd: numAR(t[3]) }); pend = []; }
   });
   if (!bloques.length) throw new Error('No pude leer los consumos del resumen VISA.');
-  return armarPaquete('Tarjeta VISA', 'visa', cierre, vence, bloques, titular);
+  const pack = armarPaquete('Tarjeta VISA', 'visa', cierre, vence, bloques, titular);
+  pack.proxCierre = fecha2(/Pr\s*[oó]\s*ximo cierre: (\d{1,2}) ([a-z]{3})[a-z]*\s*\.?\s*(\d{2})/i);
+  pack.proxVence = fecha2(/Pr\s*[oó]\s*ximo Vto\.?: (\d{1,2}) ([a-z]{3})[a-z]*\s*\.?\s*(\d{2})/i);
+  return pack;
 }
 
 function parseMcTexto(texto, titular) {
@@ -1059,7 +1084,10 @@ function parseMcTexto(texto, titular) {
     }
   });
   if (!bloques.length) throw new Error('No pude leer los consumos del resumen Mastercard.');
-  return armarPaquete('Tarjeta MC', 'mc', cierre, vence, bloques, titular);
+  const pack = armarPaquete('Tarjeta MC', 'mc', cierre, vence, bloques, titular);
+  pack.proxCierre = fecha2(/Pr\s*[oó]\s*ximo Cierre: (\d{1,2})-([A-Za-z]{3})-(\d{2})/i);
+  pack.proxVence = fecha2(/Pr\s*[oó]\s*ximo Vencimiento: (\d{1,2})-([A-Za-z]{3})-(\d{2})/i);
+  return pack;
 }
 
 function parseResumenTexto(texto, titular) {
@@ -1131,6 +1159,7 @@ function stmtPreview(pack) {
   openSheet(`<h2>Revisar resumen</h2>
     <div class="card" style="box-shadow:none"><b>${esc(pack.card)}</b> · cierre ${dm(pack.cierre)} · vence ${dm(pack.vence || pack.cierre)}<br>
       <span class="sub" style="margin:0">${pack.lines.length} consumos · se carga hoy, ${dm(today())}</span><br>
+      ${pack.proxCierre ? `<span class="sub" style="margin:0">Próximo cierre ${dm(pack.proxCierre)}${pack.proxVence ? ' · vence ' + dm(pack.proxVence) : ''}</span><br>` : ''}
       <b>${money(sumArs)}</b>${sumUsd ? ' + ' + money(sumUsd, 'USD') : ''}
       <div class="hint" style="color:${ok ? 'var(--good)' : 'var(--danger)'}">${ok ? '✓ Coincide con el total del resumen' : '⚠️ No coincide con el total del resumen (' + money(pack.totalArs) + ')'}</div>
       ${dup ? '<div class="hint" style="color:var(--mute)">Ya estaba cargado: se va a reemplazar.</div>' : ''}</div>
@@ -1171,7 +1200,7 @@ function stmtPreview(pack) {
     }
     const [y2, m2] = pack.mes.split('-').map(Number);
     const prevS = S.statements.find(x => x.id === pack.id);
-    const rec = { id: pack.id, type: 'stmt', card: pack.card, cierre: pack.cierre, vence: pack.vence || pack.cierre, mes: pack.mes, cargado: today(), titular: pack.titular || '', totalArs: pack.totalArs, totalUsd: pack.totalUsd, lines: pack.lines, synced: false, known: prevS ? prevS.known : false };
+    const rec = { id: pack.id, type: 'stmt', card: pack.card, cierre: pack.cierre, vence: pack.vence || pack.cierre, mes: pack.mes, cargado: today(), proxCierre: pack.proxCierre || null, proxVence: pack.proxVence || null, titular: pack.titular || '', totalArs: pack.totalArs, totalUsd: pack.totalUsd, lines: pack.lines, synced: false, known: prevS ? prevS.known : false };
     const k = S.statements.findIndex(x => x.id === pack.id);
     if (k >= 0) S.statements[k] = rec; else S.statements.push(rec);
     ui.y = y2; ui.m = m2 - 1; ui.view = 'report'; ui.cur = 'TARJ';
