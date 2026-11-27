@@ -178,7 +178,7 @@ const numStr = n => String(n).replace('.', ',');
 
 /* ---------- datos ---------- */
 const KEY = 'gastos.v2';
-const APP_VERSION = 'v29 · 27 nov 2026';
+const APP_VERSION = 'v30 · 27 nov 2026';
 // row = nombre de la fila del Sheet donde se acumula (Venta USD). Las categorías nuevas van a "Varios".
 const DEFAULT_CATS = [
   { id: 'cenas', name: 'Cenas', emoji: '🍽️', color: '#f08c00', row: 'Varios' },
@@ -353,18 +353,20 @@ function closingMonth() {
 }
 
 const porPagar = () => live().filter(e => e.type === 'mov' && e.kind === 'gasto' && e.estado === 'pend');
-// Con el próximo cierre de cada tarjeta (sale del último resumen importado): avisa si ya cerró o cierra en 3 días.
+// Próximo cierre de cada tarjeta (sale del último resumen importado), ordenado por fecha, para saber con cuál conviene pagar.
+// Si no hay dato o ese cierre ya pasó sin resumen nuevo, se estima el siguiente (+28 días) y se marca con ≈.
 function cierresLinea() {
-  const hoy = today(), dif = (a, b) => Math.round((new Date(a) - new Date(b)) / 864e5);
-  const ya = [], pronto = [];
+  const hoy = today(), suma = (f, n) => { const d = new Date(f + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
+  const L = [];
   ['Tarjeta VISA', 'Tarjeta MC', 'Tarjeta AMEX'].forEach(card => {
     const ult = S.statements.filter(x => !x.deleted && x.card === card).sort((a, b) => b.cierre.localeCompare(a.cierre))[0];
-    if (!ult || !ult.proxCierre) return;
-    const n = card.replace(/^Tarjeta /, ''), d = dif(ult.proxCierre, hoy);
-    if (d <= 0) ya.push(`${n} ${dm(ult.proxCierre)}`); else if (d <= 3) pronto.push(`${n} ${dm(ult.proxCierre)}`);
+    if (!ult) return;
+    let f = ult.proxCierre || suma(ult.cierre, 28), aprox = !ult.proxCierre;    // resúmenes importados antes de v29 no traen el próximo cierre
+    while (f < hoy) { f = suma(f, 28); aprox = true; }
+    L.push({ n: card.replace(/^Tarjeta /, ''), f, aprox });
   });
-  if (!ya.length && !pronto.length) return '';
-  return `<button class="porpagar" data-a="stmt">💳 ${[ya.length ? `<b>Cerró:</b> ${ya.join(' · ')}` : '', pronto.length ? `<b>Cierra:</b> ${pronto.join(' · ')}` : ''].filter(Boolean).join(' · ')} ›</button>`;
+  if (!L.length) return '';
+  return `<button class="porpagar" data-a="stmt">💳 <b>Cierres:</b> ${L.sort((a, b) => a.f.localeCompare(b.f)).map(x => `${x.n} ${x.aprox ? '≈' : ''}${dm(x.f)}`).join(' · ')}</button>`;
 }
 function porPagarLinea() {
   const L = porPagar(); if (!L.length) return '';
