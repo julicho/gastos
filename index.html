@@ -178,7 +178,7 @@ const numStr = n => String(n).replace('.', ',');
 
 /* ---------- datos ---------- */
 const KEY = 'gastos.v2';
-const APP_VERSION = 'v30 · 27 nov 2026';
+const APP_VERSION = 'v31 · 10 dic 2026';
 // row = nombre de la fila del Sheet donde se acumula (Venta USD). Las categorías nuevas van a "Varios".
 const DEFAULT_CATS = [
   { id: 'cenas', name: 'Cenas', emoji: '🍽️', color: '#f08c00', row: 'Varios' },
@@ -903,6 +903,7 @@ const DEFAULT_RULES = [
   { c: "YOUTUBE", n: "YouTube", k: "Suscripciones" },
   { c: "GOOGLE *GOOGLE", n: "Google", k: "Suscripciones" },
   { c: "PERSONAL 1", n: "Personal", k: "Servicios" },
+  { c: "OPENAI", n: "OpenAI (ChatGPT)", k: "Suscripciones" },
   { c: "BR BURGERS", n: "BR Burgers", k: "Salidas" },
   { c: "CASA DEL REGALO", n: "La Casa del Regalo", k: "Compras" },
   { c: "WASHINNLAUNDR", n: "Washinn Laundry", k: "Hogar" }
@@ -1011,6 +1012,20 @@ const isoDMY = (d, m, y) => `20${y}-${String(m).padStart(2, '0')}-${String(d).pa
 
 // Arma el paquete a partir de los bloques por titular (los consumos de cada uno + su total), igual para todas las tarjetas.
 // Próximo cierre: una fecha entre 20 y 40 días después del cierre actual; próximo vencimiento: 2 a 25 días después de ese cierre.
+// Una devolución que repite el comprobante de unos cargos y por el mismo importe los cancela (ej. cuotas que se facturan juntas y se devuelven): se quitan las dos cosas.
+function anularDevoluciones(items, avisos) {
+  let out = items.slice();
+  items.filter(x => x.v < 0).forEach(dev => {
+    const mismos = out.filter(x => x.v > 0 && x.c === dev.c && x.m === dev.m);
+    const suma = Math.round(mismos.reduce((a, x) => a + x.v, 0) * 100) / 100;
+    if (mismos.length && Math.abs(suma + dev.v) < 0.01) {
+      out = out.filter(x => x !== dev && !mismos.includes(x));
+      const regla = DEFAULT_RULES.find(r => dev.desc.toUpperCase().includes(r.c.toUpperCase()));
+      avisos.push(`Se ignoraron ${mismos.length} cargos de ${regla ? regla.n : limpiarComercio(dev.desc)} y su devolución de ${money(-dev.v, dev.m)}: se cancelan entre sí.`);
+    }
+  });
+  return out;
+}
 function proximas(cierre, fechas) {
   const dif = (a, b) => (new Date(a) - new Date(b)) / 864e5;
   const proxCierre = fechas.find(f => dif(f, cierre) >= 20 && dif(f, cierre) <= 40) || null;
@@ -1035,7 +1050,7 @@ function armarPaquete(card, idpre, cierre, vence, bloques, titular) {
     if (learned[norm(n)]) c = learned[norm(n)]; else if (!r) nuevos.push(n);
     return { d: p.d, v: Math.round(p.v * 100) / 100, m: p.m, c, n, q: p.q };
   });
-  return { id: idpre + '-' + cierre, card, cierre, vence, titular, totalArs: mio.totalArs, totalUsd: mio.totalUsd, lines, nuevos };
+  return { id: idpre + '-' + cierre, card, cierre, vence, titular, totalArs: mio.totalArs, totalUsd: mio.totalUsd, lines, nuevos, avisos: mio.avisos || [] };
 }
 
 function parseVisaTexto(texto, titular) {
@@ -1044,20 +1059,20 @@ function parseVisaTexto(texto, titular) {
   const fecha2 = re => { const m = re.exec(cab); return m ? isoDMY(m[1], MES_ABR[m[2].toLowerCase()], m[3]) : null; };
   const cierre = fecha2(/Cierre actual: (\d{1,2}) ([a-z]{3})[a-z]*\s*\.?\s*(\d{2})/i), vence = fecha2(/Vencimiento actual: (\d{1,2}) ([a-z]{3})[a-z]*\s*\.?\s*(\d{2})/i);
   if (!cierre || !vence) throw new Error('No encontré las fechas de cierre y vencimiento del resumen.');
-  const TXR = /^(\d{2})-(\d{2})-(\d{2}) (\d{6}) (.+?) ([\d.]+,\d{2})$/;      // las líneas sin comprobante (pagos, impuestos, devoluciones) son de la cuenta, no de un titular
+  const TXR = /^(\d{2})-(\d{2})-(\d{2}) (\d{6}) (.+?) ([\d.]+,\d{2})( -)?$/;      // las líneas sin comprobante (pagos, impuestos, devoluciones) son de la cuenta, no de un titular; un "-" al final es una devolución del titular
   const TOTR = /^TARJETA \d{4} Total Consumos de (.+?) ([\d.]+,\d{2}) ([\d.]+,\d{2})$/;
   let pend = []; const bloques = [];
   L.forEach(l => {
     const m = TXR.exec(l);
     if (m) {
-      let desc = m[5], v = numAR(m[6]), mon = 'ARS';
-      const u = /\sUSD [\d.]+,\d{2}$/.exec(desc); if (u) { desc = desc.slice(0, u.index); mon = 'USD'; }
+      let desc = m[5], v = numAR(m[6]) * (m[7] ? -1 : 1), mon = 'ARS';
+      const u = /USD [\d.]+,\d{2}$/.exec(desc); if (u) { desc = desc.slice(0, u.index).trim(); mon = 'USD'; }
       const q = /\sC\.(\d{2})\/(\d{2})$/.exec(desc);
-      pend.push({ d: isoDMY(m[1], +m[2], m[3]), v, m: mon, desc, q: q ? [+q[1], +q[2], v] : null });
+      pend.push({ d: isoDMY(m[1], +m[2], m[3]), v, m: mon, desc, c: m[4], q: q ? [+q[1], +q[2], v] : null });
       return;
     }
     const t = TOTR.exec(l);
-    if (t) { bloques.push({ nombre: t[1], items: pend, totalArs: numAR(t[2]), totalUsd: numAR(t[3]) }); pend = []; }
+    if (t) { const av = []; bloques.push({ nombre: t[1], items: anularDevoluciones(pend, av), avisos: av, totalArs: numAR(t[2]), totalUsd: numAR(t[3]) }); pend = []; }
   });
   if (!bloques.length) throw new Error('No pude leer los consumos del resumen VISA.');
   const pack = armarPaquete('Tarjeta VISA', 'visa', cierre, vence, bloques, titular);
@@ -1161,6 +1176,7 @@ function stmtPreview(pack) {
   openSheet(`<h2>Revisar resumen</h2>
     <div class="card" style="box-shadow:none"><b>${esc(pack.card)}</b> · cierre ${dm(pack.cierre)} · vence ${dm(pack.vence || pack.cierre)}<br>
       <span class="sub" style="margin:0">${pack.lines.length} consumos · se carga hoy, ${dm(today())}</span><br>
+      ${(pack.avisos || []).map(a => `<span class="sub" style="margin:0">ℹ️ ${esc(a)}</span><br>`).join('')}
       ${pack.proxCierre ? `<span class="sub" style="margin:0">Próximo cierre ${dm(pack.proxCierre)}${pack.proxVence ? ' · vence ' + dm(pack.proxVence) : ''}</span><br>` : ''}
       <b>${money(sumArs)}</b>${sumUsd ? ' + ' + money(sumUsd, 'USD') : ''}
       <div class="hint" style="color:${ok ? 'var(--good)' : 'var(--danger)'}">${ok ? '✓ Coincide con el total del resumen' : '⚠️ No coincide con el total del resumen (' + money(pack.totalArs) + ')'}</div>
