@@ -178,7 +178,7 @@ const numStr = n => String(n).replace('.', ',');
 
 /* ---------- datos ---------- */
 const KEY = 'gastos.v2';
-const APP_VERSION = 'v31 · 10 dic 2026';
+const APP_VERSION = 'v33 · 17 dic 2026';
 // row = nombre de la fila del Sheet donde se acumula (Venta USD). Las categorías nuevas van a "Varios".
 const DEFAULT_CATS = [
   { id: 'cenas', name: 'Cenas', emoji: '🍽️', color: '#f08c00', row: 'Varios' },
@@ -338,7 +338,7 @@ function row(e) {
   const c = cat(e.cat), ing = e.kind === 'ingreso';
   const sub = '';
   return `<button class="row" data-a="edit" data-id="${e.id}" style="--c:${c.color}"><div class="dot">${c.emoji}</div>
-    <div class="mid"><div class="t">${esc(e.concept || c.name)}</div><div class="s">${esc(c.name)}${e.partes ? ' · con ajustes' : ''}${e.estado === 'pend' ? ' · <span class="apagar">A pagar</span>' : e.estado === 'pago' ? ' · pagado ' + dm(e.pagadoEl || e.date) : ''}${e.synced ? '' : ' · <span class="pend">⏳</span>'}${e.err ? ' · ⚠️' : ''}</div></div>
+    <div class="mid"><div class="t">${esc(e.concept || c.name)}</div><div class="s">${esc(c.name)}${e.de ? ' · de ' + esc(e.de) : ''}${e.partes ? ' · con ajustes' : ''}${e.estado === 'pend' ? ' · <span class="apagar">A pagar</span>' : e.estado === 'pago' ? ' · pagado ' + dm(e.pagadoEl || e.date) : ''}${e.synced ? '' : ' · <span class="pend">⏳</span>'}${e.err ? ' · ⚠️' : ''}</div></div>
     <div class="amt ${ing ? 'pos' : ''}">${ing ? '+' : '−'}${money(e.amount, e.currency)}${sub}</div></button>`;
 }
 
@@ -487,7 +487,13 @@ function reportView() {
   if (ui.cur === 'TARJ') return stmtView();
   const inScope = e => e.type === 'mov' && e.kind === 'gasto' && e.currency === ui.cur && !cat(e.cat).card && (ui.scope === 'todo' || cat(e.cat).row === 'Varios');
   const items = monthEntries(ui.y, ui.m).filter(inScope);
-  const total = items.reduce((s, e) => s + e.amount, 0);
+  // devoluciones del mes: se restan de su categoría y del total (en "Solo Varios" no entran las de categorías de otra fila, como Alquiler)
+  const filaDe = nombre => { const c = S.categories.find(x => x.name.toLowerCase() === String(nombre || '').toLowerCase() && (x.kind || 'gasto') === 'gasto'); return c ? c.row || 'Varios' : 'Varios'; };
+  const devols = (y, m) => monthEntries(y, m).filter(e => e.type === 'mov' && e.kind === 'ingreso' && e.currency === ui.cur && !/^sueldo/i.test(e.row) && (ui.scope === 'todo' || filaDe(e.de) === 'Varios'));
+  const neto = (y, m) => monthEntries(y, m).filter(inScope).reduce((s, e) => s + e.amount, 0) - devols(y, m).reduce((s, e) => s + e.amount, 0);
+  const bruto = items.reduce((s, e) => s + e.amount, 0);
+  const devuelto = devols(ui.y, ui.m).reduce((s, e) => s + e.amount, 0);
+  const total = neto(ui.y, ui.m);
   const M = n => money(n, ui.cur);
   const monedaTxt = ui.cur === 'USD' ? 'dólares' : 'pesos';
   let html = `<div class="card">${curPills()}
@@ -496,25 +502,34 @@ function reportView() {
     <div style="display:flex;gap:6px"><button class="pill ${ui.scope === 'todo' ? 'on' : ''}" data-a="scope" data-v="todo">Todo</button>
     <button class="pill ${ui.scope === 'varios' ? 'on' : ''}" data-a="scope" data-v="varios">Solo Varios</button></div></div>
     <div style="font-size:34px;font-weight:700;letter-spacing:-.02em;margin-top:6px">${M(total)}</div>
-    <div class="sub" style="margin-top:0">${items.length} gasto${items.length === 1 ? '' : 's'}${items.length ? ` · promedio ${M(total / items.length)}` : ''}</div></div>`;
+    <div class="sub" style="margin-top:0">${items.length} gasto${items.length === 1 ? '' : 's'}${items.length ? ` · promedio ${M(bruto / items.length)}` : ''}</div>
+    ${devuelto ? `<div class="sub" style="margin-top:4px">${M(bruto)} pagados − <span style="color:var(--good)">${M(devuelto)} devueltos</span></div>` : ''}</div>`;
   if (!items.length) html += `<div class="empty"><b>📊</b>Sin gastos en ${monedaTxt} este mes.</div>`;
   else {
     const by = {};
-    items.forEach(e => { const b = by[e.cat] ||= { v: 0, n: 0 }; b.v += e.amount; b.n++; });
+    items.forEach(e => { const b = by[e.cat] ||= { v: 0, n: 0, dev: 0 }; b.v += e.amount; b.n++; });
+    let sinAsignar = 0;
+    devols(ui.y, ui.m).forEach(e => {
+      const id = Object.keys(by).find(k => cat(k).name.toLowerCase() === String(e.de || '').toLowerCase());
+      const resta = id ? Math.min(e.amount, by[id].v) : 0;
+      if (resta) { by[id].v -= resta; by[id].dev += resta; }
+      sinAsignar += e.amount - resta;
+    });
+    const totalCats = Object.values(by).reduce((s, b) => s + b.v, 0);
     html += `<div class="card"><h3>Por categoría</h3>` + Object.entries(by).sort((a, b) => b[1].v - a[1].v).map(([id, b]) => {
-      const c = cat(id), p = total ? b.v / total * 100 : 0;
-      return `<div class="bar" style="--c:${c.color}"><div class="top"><span>${c.emoji} ${esc(c.name)} <span style="color:var(--mute)">· ${b.n}</span></span>
+      const c = cat(id), p = totalCats ? b.v / totalCats * 100 : 0;
+      return `<div class="bar" style="--c:${c.color}"><div class="top"><span>${c.emoji} ${esc(c.name)} <span style="color:var(--mute)">· ${b.n}</span>${b.dev ? ` <span style="color:var(--good);font-size:12px">−${M(b.dev)}</span>` : ''}</span>
         <b>${M(b.v)} <span style="color:var(--mute);font-weight:400">${p.toFixed(0)}%</span></b></div><div class="track"><div class="fill" style="width:${p}%"></div></div></div>`;
-    }).join('') + `</div>`;
+    }).join('') + (sinAsignar > 0.005 ? `<div class="sub">${M(sinAsignar)} en devoluciones sin categoría acá: se restan solo del total.</div>` : '') + `</div>`;
     // gastos hormiga: conceptos que se repiten
     const byC = {};
     items.forEach(e => { const c = cat(e.cat), k = norm(e.concept) || 'cat:' + c.id; const b = byC[k] ||= { label: e.concept || `${c.emoji} ${c.name}`, v: 0, n: 0 }; b.v += e.amount; b.n++; });
     const top = Object.values(byC).sort((a, b) => b.v - a.v).slice(0, 8);
-    html += `<div class="card"><h3>Dónde se va más plata</h3>` + top.map(b => `<div class="lrow"><span>${esc(b.label)} <span style="color:var(--mute)">×${b.n}</span></span><b>${M(b.v)}</b></div>`).join('') + `</div>`;
+    html += `<div class="card"><h3>Dónde se va más plata${devuelto ? ' <span style="color:var(--mute);font-weight:400;font-size:12px">antes de devoluciones</span>' : ''}</h3>` + top.map(b => `<div class="lrow"><span>${esc(b.label)} <span style="color:var(--mute)">×${b.n}</span></span><b>${M(b.v)}</b></div>`).join('') + `</div>`;
   }
   const ms = [];
   for (let i = 5; i >= 0; i--) { const d = new Date(ui.y, ui.m - i, 1); ms.push({ y: d.getFullYear(), m: d.getMonth(), cur: i === 0 }); }
-  ms.forEach(x => x.v = monthEntries(x.y, x.m).filter(inScope).reduce((s, e) => s + e.amount, 0));
+  ms.forEach(x => x.v = Math.max(neto(x.y, x.m), 0));
   const max = Math.max(...ms.map(x => x.v), 1);
   html += `<div class="card"><h3>Últimos 6 meses</h3><div class="months">` + ms.map(x =>
     `<div class="${x.cur ? 'cur' : ''}"><i style="height:${Math.max(x.v / max * 90, 3)}%"></i>${new Date(x.y, x.m, 1).toLocaleDateString('es-AR', { month: 'short' })}</div>`).join('') + `</div></div>`;
@@ -549,6 +564,17 @@ function openMenu() {
   </div><button class="btn ghost" data-a="close">Cancelar</button>`);
 }
 
+// Una devolución es cualquier ingreso que no sea el sueldo. La categoría devuelta viaja a la planilla como "Me devuelven plata → Viajes".
+const esDevolucion = (kind, catId) => kind === 'ingreso' && !!catId && catId !== 'sueldo';
+const SEP_DE = ' → ';
+function catsGasto(actual) {                                        // categorías de gasto de la app + las de los resúmenes de tarjeta
+  const vistos = new Map();
+  [...S.categories.filter(c => (c.kind || 'gasto') === 'gasto' && !c.card && c.id !== 'efectivo').map(c => c.name),
+    ...DEFAULT_RULES.map(r => r.k), ...S.statements.flatMap(x => (x.lines || []).map(l => l.c)), actual]
+    .filter(Boolean).forEach(n => { if (!vistos.has(n.toLowerCase())) vistos.set(n.toLowerCase(), n); });
+  return [...vistos.values()].sort((a, b) => a.localeCompare(b, 'es'));
+}
+
 function openMov(kind, id, preset = {}) {
   const e = id ? S.entries.find(x => x.id === id) : null;
   const d = e ? { ...e } : { type: 'mov', kind, date: today(), concept: '', cat: preset.cat || null, currency: preset.currency || lastCurrency(), amount: preset.amount || '' };
@@ -567,6 +593,7 @@ function openMov(kind, id, preset = {}) {
     <input class="in" id="fCon" placeholder="${d.kind === 'ingreso' ? 'Ej: me devuelve Fede' : 'Ej: Uber, cena, padel…'}" value="${esc(d.concept)}" autocomplete="off">
     <div class="hint" id="fHint"></div>
     <label class="f">Categoría</label><div class="cats" id="fCats">${catBtns()}</div>
+    <div id="fDeBox"></div>
     <div id="fPagoBox"></div>
     <label class="f" id="fDateLbl">Fecha</label><input class="in" type="date" id="fDate" value="${d.date}">
     <button class="btn" id="fSave">Guardar</button>
@@ -597,6 +624,14 @@ function openMov(kind, id, preset = {}) {
   };
   d.estado = e ? (e.estado || 'pend') : 'pend';                    // los gastos con seguimiento arrancan como "A pagar"
   d.pagadoEl = e ? e.pagadoEl : null;
+  const deUI = () => {                                             // en una devolución: de qué gasto es la plata que vuelve
+    const box = q('#fDeBox');
+    if (!esDevolucion(d.kind, d.cat)) { box.innerHTML = ''; return; }
+    const ops = catsGasto(d.de);
+    box.innerHTML = `<label class="f">¿De qué gasto te devuelven?</label><select class="in" id="fDe"><option value="">Sin categoría</option>${ops.map(n => `<option value="${esc(n)}" ${n === d.de ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select>
+      <div class="hint" style="color:var(--mute)">El reporte lo resta de esa categoría.</div>`;
+    q('#fDe').onchange = ev => { d.de = ev.target.value; };
+  };
   const pagoUI = () => {
     const c = d.cat ? cat(d.cat) : null, box = q('#fPagoBox');
     const sigue = !!(c && c.pago && d.kind === 'gasto');
@@ -611,6 +646,7 @@ function openMov(kind, id, preset = {}) {
   const sync = () => {
     q('#fCur').querySelectorAll('button').forEach(b => b.classList.toggle('on', b.dataset.c === d.currency));
     q('#fCats').innerHTML = catBtns();
+    deUI();
     pagoUI();
   };
   sync();
@@ -645,7 +681,7 @@ function openMov(kind, id, preset = {}) {
     const date = q('#fDate').value || today();
     const sigue = !!(cat(d.cat).pago && d.kind === 'gasto');
     const pagoEl = sigue && d.estado === 'pago' ? ((q('#fPagoFecha') && q('#fPagoFecha').value) || today()) : null;
-    const rec = { id: e ? e.id : uid(), type: 'mov', kind: d.kind, date, concept: q('#fCon').value.trim(), cat: d.cat, row: cat(d.cat).row || 'Varios', currency: d.currency, amount, partes, estado: sigue ? d.estado : undefined, pagadoEl: pagoEl, synced: false, known: e ? e.known : false };
+    const rec = { id: e ? e.id : uid(), type: 'mov', kind: d.kind, date, concept: q('#fCon').value.trim(), cat: d.cat, row: cat(d.cat).row || 'Varios', currency: d.currency, amount, partes, de: esDevolucion(d.kind, d.cat) && d.de ? d.de : undefined, estado: sigue ? d.estado : undefined, pagadoEl: pagoEl, synced: false, known: e ? e.known : false };
     upsert(rec);
     afterSave(date, e ? 'Cambios guardados' : 'Guardado');
   };
@@ -800,7 +836,7 @@ async function api(body) {
 const wire = e => e.deleted ? { op: 'delete', type: e.type, id: e.id } :
   e.type === 'stmt' ? { op: 'upsert', type: 'stmt', id: e.id, card: e.card, cierre: e.cierre, vence: e.vence, mes: e.mes, titular: e.titular, cargado: e.cargado, totalArs: e.totalArs, totalUsd: e.totalUsd, lines: e.lines, known: !!e.known } :
   e.type === 'fx' ? { op: 'upsert', type: 'fx', id: e.id, date: e.date, usd: e.usd, ars: e.ars, concept: e.concept } :
-  { op: 'upsert', type: 'mov', id: e.id, date: e.date, kind: e.kind, amount: e.amount, currency: e.currency, concept: e.concept, cat: cat(e.cat).name, row: e.row, estado: e.estado, pagadoEl: e.pagadoEl, partes: e.partes, known: !!e.known };
+  { op: 'upsert', type: 'mov', id: e.id, date: e.date, kind: e.kind, amount: e.amount, currency: e.currency, concept: e.concept, cat: e.de ? cat(e.cat).name + SEP_DE + e.de : cat(e.cat).name, row: e.row, estado: e.estado, pagadoEl: e.pagadoEl, partes: e.partes, known: !!e.known };
 
 let syncing = false;
 async function sync(manual) {
@@ -843,14 +879,15 @@ async function pullAll() {
       }
       const mine = S.entries.find(e => e.id === r.id);
       if (mine && !mine.synced) return; // lo local pendiente gana
-      let c = S.categories.find(x => x.name.toLowerCase() === String(r.cat || '').toLowerCase());
+      const [nombreCat, de] = String(r.cat || '').split(SEP_DE);
+      let c = S.categories.find(x => x.name.toLowerCase() === nombreCat.toLowerCase());
       if (r.type === 'mov' && !c) {
-        c = { id: uid(), name: r.cat || 'Otros', emoji: '🏷️', color: '#868e96', row: r.row || 'Varios', kind: r.kind === 'ingreso' ? 'ingreso' : undefined };
+        c = { id: uid(), name: nombreCat || 'Otros', emoji: '🏷️', color: '#868e96', row: r.row || 'Varios', kind: r.kind === 'ingreso' ? 'ingreso' : undefined };
         S.categories.push(c);
       }
       const rec = r.type === 'fx'
         ? { id: r.id, type: 'fx', date: r.date, usd: +r.usd, ars: +r.ars, concept: r.concept, synced: true, known: true }
-        : { id: r.id, type: 'mov', kind: r.kind, date: r.date, concept: r.concept || '', cat: c.id, row: r.row, currency: r.currency, amount: +r.amount, estado: r.estado === 'pend' || r.estado === 'pago' ? r.estado : undefined, pagadoEl: r.pagadoEl || null, partes: r.partes || undefined, synced: true, known: true };
+        : { id: r.id, type: 'mov', kind: r.kind, date: r.date, concept: r.concept || '', cat: c.id, row: r.row, currency: r.currency, amount: +r.amount, estado: r.estado === 'pend' || r.estado === 'pago' ? r.estado : undefined, pagadoEl: r.pagadoEl || null, partes: r.partes || undefined, de: de || undefined, synced: true, known: true };
       if (!mine) added++;
       upsert(rec);
     });
